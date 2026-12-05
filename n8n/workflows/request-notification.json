@@ -1,0 +1,68 @@
+{
+  "name": "LendLoop - Request Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request-event",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Loan Event Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = $env.N8N_WEBHOOK_SECRET;\nif (!secret) throw new Error('Missing N8N_WEBHOOK_SECRET');\n\nconst item = $input.first().json;\nconst headers = item.headers || {};\nconst sigHeader = (headers['x-lendloop-signature'] || headers['X-Lendloop-Signature'] || '').replace(/^sha256=/i, '').toLowerCase();\nconst payloadStr = JSON.stringify(item.body || {});\n\nconst expected = crypto.createHmac('sha256', secret).update(payloadStr).digest('hex');\nif (sigHeader.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sigHeader), Buffer.from(expected))) {\n  throw new Error('Invalid HMAC signature');\n}\n\nconst body = item.body;\nreturn [{\n  json: {\n    loanId: body.loanId,\n    eventType: body.eventType,\n    toolName: body.toolName,\n    status: body.status,\n    recipientLabel: body.recipientLabel,\n    timestamp: body.timestamp\n  }\n}];"
+      },
+      "id": "verify-hmac",
+      "name": "Verify HMAC & Minimize Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst message = `[LendLoop] ${data.eventType}: \"${data.toolName}\" is now ${data.status} (notify: ${data.recipientLabel})`;\nconsole.log(message);\nreturn [{ json: { ok: true, message, loanId: data.loanId } }];"
+      },
+      "id": "notify-dispatch",
+      "name": "Dispatch Notification (Mock/Log)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "respond-ok",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [940, 300]
+    }
+  ],
+  "connections": {
+    "Loan Event Webhook": {
+      "main": [[{ "node": "Verify HMAC & Minimize Data", "type": "main", "index": 0 }]]
+    },
+    "Verify HMAC & Minimize Data": {
+      "main": [[{ "node": "Dispatch Notification (Mock/Log)", "type": "main", "index": 0 }]]
+    },
+    "Dispatch Notification (Mock/Log)": {
+      "main": [[{ "node": "Respond 200", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LendLoop - Error Handler"
+  }
+}

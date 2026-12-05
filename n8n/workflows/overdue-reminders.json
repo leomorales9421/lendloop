@@ -1,0 +1,104 @@
+{
+  "name": "LendLoop - Overdue Reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "days", "triggerAtHour": 9 }]
+        }
+      },
+      "id": "daily-cron",
+      "name": "Daily 09:00 Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.CONVEX_SITE_URL + '/api/n8n/overdue-loans' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.N8N_API_SECRET }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "fetch-overdue",
+      "name": "Fetch Overdue Loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst webhookSecret = $env.N8N_WEBHOOK_SECRET;\nif (!webhookSecret) throw new Error('Missing N8N_WEBHOOK_SECRET');\n\nconst res = $input.first().json;\nconst date = res.date || new Date().toISOString().slice(0, 10);\nconst loans = Array.isArray(res.loans) ? res.loans : [];\n\nreturn loans.map((loan) => {\n  const idempotencyKey = `overdue:${loan.loanId}:${date}`;\n  const summary = `Reminder sent to ${loan.borrowerLabel} (due ${loan.endDate})`;\n  const ackPayload = JSON.stringify({ loanId: loan.loanId, idempotencyKey, summary });\n  const signature = crypto.createHmac('sha256', webhookSecret).update(ackPayload).digest('hex');\n  console.log(`[LendLoop Overdue] Notifying ${loan.borrowerLabel} about \"${loan.toolName}\" (due ${loan.endDate})`);\n  return {\n    json: {\n      loanId: loan.loanId,\n      ackPayload,\n      signature: `sha256=${signature}`\n    }\n  };\n});"
+      },
+      "id": "prepare-reminders",
+      "name": "Send Reminders & Sign Ack",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVEX_SITE_URL + '/api/n8n/reminder-ack' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.N8N_API_SECRET }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.ackPayload }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "writeback-ack",
+      "name": "Idempotent Write-Back to Convex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "Daily 09:00 Trigger": {
+      "main": [[{ "node": "Fetch Overdue Loans", "type": "main", "index": 0 }]]
+    },
+    "Fetch Overdue Loans": {
+      "main": [[{ "node": "Send Reminders & Sign Ack", "type": "main", "index": 0 }]]
+    },
+    "Send Reminders & Sign Ack": {
+      "main": [[{ "node": "Idempotent Write-Back to Convex", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LendLoop - Error Handler"
+  }
+}
